@@ -54,6 +54,30 @@ module.exports.register = function (context, { config }) {
     return skipPaths.some((pattern) => minimatch(path, pattern));
   };
 
+  // Antora writes image and page links relative to the page, which breaks once
+  // the Markdown is pasted elsewhere or concatenated into llms-full.txt. Resolve
+  // them against the page's published URL. Needs site.url in the playbook.
+  if (!siteUrl) {
+    logger.warn("site.url is not set: relative links and images are left as they are.");
+  }
+  const siteBase = siteUrl ? siteUrl.replace(/\/?$/, "/") : "";
+  const isAbsolute = (target) => /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(target);
+  const absolutizeUrls = (html, pagePath) => {
+    if (!siteBase) return html;
+    const pageUrl = new URL(pagePath, siteBase);
+    return html.replace(
+      /(\s(?:src|href)=)(["'])(.*?)\2/gi,
+      (match, attr, quote, target) => {
+        if (!target || isAbsolute(target)) return match;
+        try {
+          return `${attr}${quote}${new URL(target, pageUrl).href}${quote}`;
+        } catch {
+          return match;
+        }
+      }
+    );
+  };
+
   context.on("navigationBuilt", ({ contentCatalog, siteCatalog }) => {
     logger.info("Assembling content for LLM text files.");
 
@@ -91,7 +115,9 @@ module.exports.register = function (context, { config }) {
         continue;
       }
 
-      const plainText = nhm.translate(page.contents.toString());
+      const plainText = nhm.translate(
+        absolutizeUrls(page.contents.toString(), page.out.path)
+      );
 
       fullContent += `\n\n${page.title}\n`;
       fullContent += "====================\n";
